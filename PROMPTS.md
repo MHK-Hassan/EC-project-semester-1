@@ -203,3 +203,12 @@ The web should tell when there is an error in the circuit.
 
 ✅ **This prompt worked.**
 
+## Session 4
+
+## Prompt 1
+
+```text
+Add an OP-AMP. Check if the calculations are accuurate in the op-amp circuits. Make it so that the user is able 
+to change +Vcc and -Vee values in the Op-AMP.
+```
+✅ **This prompt worked.**
