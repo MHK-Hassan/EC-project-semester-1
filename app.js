@@ -117,6 +117,7 @@
     cccs: { name: 'Current-dep I source (CCCS)', label: 'F', value: 2, unit: 'A/A', valueName: 'Current Gain (β)', terminals: 48, dependent: 'current' },
     resistor: { name: 'Resistor', label: 'R', value: 220, unit: 'Ω', valueName: 'Resistance', terminals: 72 },
     lamp: { name: 'Lamp', label: 'L', value: 100, unit: 'Ω', valueName: 'Resistance', terminals: 48 },
+    opamp: { name: 'Op-amp', label: 'U', value: 1e9, unit: 'V/V', valueName: 'Open-loop gain (A) — 1e9 or more = ideal', terminals: 48 },
     switch: { name: 'Switch', label: 'S', value: null, unit: '', valueName: '', terminals: 48 },
     ground: { name: 'Ground', label: 'GND', value: null, unit: '', valueName: '', terminals: 0 },
     junction: { name: 'Node', label: 'N', value: null, unit: '', valueName: '', terminals: 0 }
@@ -138,7 +139,10 @@
   };
   const terminalId = (component, side) => `${component.id}:${side}`;
   const componentById = (id) => state.components.find((component) => component.id === id);
-  const terminalSides = (component) => (component.type === 'ground' || component.type === 'junction') ? ['a'] : ['a', 'b'];
+  // Op-amp pins: a = inverting input (−), c = non-inverting input (+), b = output.
+  const terminalSides = (component) => (component.type === 'ground' || component.type === 'junction')
+    ? ['a']
+    : component.type === 'opamp' ? ['a', 'b', 'c'] : ['a', 'b'];
   const snapNode = (point) => ({ x: Math.round(point.x / GRID) * GRID, y: Math.round(point.y / GRID) * GRID });
   const realComponents = () => state.components.filter((component) => component.type !== 'junction');
 
@@ -250,12 +254,15 @@
 
   function getTerminalPositionFor(component, side, cx = component.x, cy = component.y) {
     const radians = component.rotation * Math.PI / 180;
-    const direction = component.type === 'ground'
-      ? { x: 0, y: -1 }
-      : { x: side === 'a' ? -1 : 1, y: 0 };
+    const reach = definitions[component.type].terminals;
+    // Local offsets in px before rotation. Op-amp inputs sit one grid step above/below the axis.
+    let local;
+    if (component.type === 'ground') local = { x: 0, y: -reach };
+    else if (component.type === 'opamp') local = side === 'b' ? { x: reach, y: 0 } : { x: -reach, y: side === 'a' ? -GRID : GRID };
+    else local = { x: side === 'a' ? -reach : reach, y: 0 };
     return {
-      x: cx + definitions[component.type].terminals * (direction.x * Math.cos(radians) - direction.y * Math.sin(radians)),
-      y: cy + definitions[component.type].terminals * (direction.x * Math.sin(radians) + direction.y * Math.cos(radians))
+      x: cx + local.x * Math.cos(radians) - local.y * Math.sin(radians),
+      y: cy + local.x * Math.sin(radians) + local.y * Math.cos(radians)
     };
   }
 
@@ -270,14 +277,16 @@
     const sinR = Math.abs(Math.sin(component.rotation * Math.PI / 180));
     const sideways = sinR > 0.9;
     const slanted = !sideways && sinR > 0.2;
-    const extraOffset = component.type === 'ground' ? 8 : slanted ? 16 : 0;
+    const isAmp = component.type === 'opamp';
+    const extraOffset = (component.type === 'ground' ? 8 : slanted ? 16 : 0) + (isAmp ? 16 : 0);
 
     if (sideways) {
+      const sx = isAmp ? 48 : 26;
       return {
         sideways: true,
-        label: [26, -8],
-        value: [26, 4],
-        voltage: [26, 16]
+        label: [sx, -8],
+        value: [sx, 4],
+        voltage: [sx, 16]
       };
     }
 
@@ -461,7 +470,7 @@
 
   function defaultControlIdFor(excludeId) {
     const preferred = realComponents().find((c) => c.id !== excludeId && (c.type === 'resistor' || c.type === 'lamp' || c.type === 'battery'));
-    return preferred ? preferred.id : (realComponents().find((c) => c.id !== excludeId && c.type !== 'ground')?.id || '');
+    return preferred ? preferred.id : (realComponents().find((c) => c.id !== excludeId && c.type !== 'ground' && c.type !== 'opamp')?.id || '');
   }
 
   function addComponent(type, x, y, rotation = 0, overrides = {}, recordUndo = true) {
@@ -479,6 +488,10 @@
       closed: overrides.closed ?? true,
       controlId: isDependentType(type) ? (overrides.controlId || defaultControlIdFor(id)) : null
     };
+    if (type === 'opamp') {
+      component.vccPos = overrides.vccPos ?? 15;
+      component.vccNeg = overrides.vccNeg ?? -15;
+    }
     state.components.push(component);
     if (recordUndo && snapBefore) pushHistory(snapBefore);
     selectComponent(component.id);
@@ -534,6 +547,12 @@
     else if (component.type === 'vccs') value.textContent = `${formatNumber(component.value)}·V(${ctrlName})`;
     else if (component.type === 'cccs') value.textContent = `${formatNumber(component.value)}·I(${ctrlName})`;
     else if (component.type === 'resistor' || component.type === 'lamp') value.textContent = `${formatNumber(component.value)} Ω`;
+    else if (component.type === 'opamp') {
+      const gainText = component.value >= 1e9 ? 'ideal' : `A = ${formatNumber(component.value)}`;
+      value.textContent = Number.isFinite(component.vccPos) && Number.isFinite(component.vccNeg)
+        ? `${gainText} · ${formatNumber(component.vccNeg)}/+${formatNumber(component.vccPos)} V`
+        : gainText;
+    }
     else if (component.type === 'switch') value.textContent = component.closed ? 'closed' : 'open';
 
     const voltageText = getComponentVoltageText(component);
@@ -584,6 +603,18 @@
           makeSvg('path', { d: 'M 4 -4 L 10 0 L 4 4', fill: 'none', stroke: 'var(--mint)' })
         );
       }
+    } else if (component.type === 'opamp') {
+      symbol.append(
+        makeSvg('line', { x1: -48, y1: -24, x2: -28, y2: -24 }),
+        makeSvg('line', { x1: -48, y1: 24, x2: -28, y2: 24 }),
+        makeSvg('line', { x1: 36, y1: 0, x2: 48, y2: 0 }),
+        makeSvg('polygon', { points: '-28,-40 -28,40 36,0' })
+      );
+      const minus = makeSvg('text', { x: -21, y: -20, fill: 'var(--muted)', stroke: 'none', 'font-size': 12, 'font-weight': '700', 'text-anchor': 'middle' });
+      minus.textContent = '−';
+      const plus = makeSvg('text', { x: -21, y: 28, fill: 'var(--mint)', stroke: 'none', 'font-size': 12, 'font-weight': '700', 'text-anchor': 'middle' });
+      plus.textContent = '+';
+      symbol.append(minus, plus);
     } else if (component.type === 'resistor') {
       symbol.append(makeSvg('line', { x1: -72, y1: 0, x2: -18, y2: 0 }));
       symbol.append(makeSvg('path', { d: 'M -18 0 L -15 -7 L -9 7 L -3 -7 L 3 7 L 9 -7 L 15 7 L 18 0' }));
@@ -664,9 +695,9 @@
       const outline = makeSvg('rect', {
         class: 'selection-outline',
         x: isGround ? -26 : -(definitions[component.type].terminals + 12),
-        y: isGround ? -10 : -28,
+        y: isGround ? -10 : (component.type === 'opamp' ? -46 : -28),
         width: isGround ? 52 : (definitions[component.type].terminals + 12) * 2,
-        height: isGround ? 60 : 88,
+        height: isGround ? 60 : (component.type === 'opamp' ? 92 : 88),
         rx: 6,
         fill: 'transparent',
         stroke: 'transparent',
@@ -929,11 +960,16 @@
     } else if (isDependentType(component.type)) {
       selectedIcon.textContent = component.type.toUpperCase();
     } else {
-      selectedIcon.textContent = ({ battery: '⊖', isource: 'I→', lamp: '✳', switch: '⌁' })[component.type] || '⚙';
+      selectedIcon.textContent = ({ battery: '⊖', isource: 'I→', lamp: '✳', switch: '⌁', opamp: '▷' })[component.type] || '⚙';
     }
     byId('component-label').value = component.label;
     byId('value-field').classList.toggle('hidden', component.type === 'switch' || component.type === 'ground');
     byId('switch-field').classList.toggle('hidden', component.type !== 'switch');
+    byId('rails-field').classList.toggle('hidden', component.type !== 'opamp');
+    if (component.type === 'opamp') {
+      byId('component-vcc-pos').value = component.vccPos ?? '';
+      byId('component-vcc-neg').value = component.vccNeg ?? '';
+    }
 
     const isDep = isDependentType(component.type);
     const controlField = byId('control-field');
@@ -944,7 +980,7 @@
         : 'Sensed Current Ix (a → b of)';
       const select = byId('component-control');
       select.replaceChildren();
-      const candidates = realComponents().filter((c) => c.id !== component.id && c.type !== 'ground');
+      const candidates = realComponents().filter((c) => c.id !== component.id && c.type !== 'ground' && c.type !== 'opamp');
       if (!candidates.length) {
         const opt = document.createElement('option');
         opt.value = '';
@@ -973,6 +1009,8 @@
       ? 'Terminal a is negative (−); terminal b is positive (+).'
       : component.type === 'isource'
         ? 'Independent current flows from terminal a to terminal b.'
+        : component.type === 'opamp'
+          ? 'Pins: top-left is the inverting input (−), bottom-left is the non-inverting input (+), right is the output. Gain of 1e9 or more is treated as an ideal op-amp (needs negative feedback). Output is referenced to ground and clips at the supply rails: it cannot go above +Vcc or below −Vcc (set both below). Use 0 V for −Vcc to model a single supply.'
         : isDep
           ? 'Terminal a is (− / entry), terminal b is (+ / exit). Select the controlling component above.'
           : component.type === 'ground'
@@ -1420,7 +1458,11 @@
     const centerPt = { x: cx, y: cy };
     const termA = getTerminalPositionFor({ type, rotation: 0 }, 'a', cx, cy);
     const termB = getTerminalPositionFor({ type, rotation: 0 }, 'b', cx, cy);
-    const checkPts = type === 'ground' ? [centerPt, termA] : [centerPt, termA, termB];
+    const checkPts = type === 'ground'
+      ? [centerPt, termA]
+      : type === 'opamp'
+        ? [centerPt, termA, termB, getTerminalPositionFor({ type, rotation: 0 }, 'c', cx, cy)]
+        : [centerPt, termA, termB];
 
     for (const wire of state.wires) {
       const pA = getTerminalPosition(wire.from);
@@ -1603,6 +1645,32 @@
     invalidateSimulation();
   });
 
+  function bindRailInput(inputId, key) {
+    const input = byId(inputId);
+    input.addEventListener('change', (event) => {
+      const component = componentById(state.selected);
+      if (!component || component.type !== 'opamp') return;
+      const value = Number(event.target.value);
+      const other = key === 'vccPos' ? component.vccNeg : component.vccPos;
+      const valid = Number.isFinite(value) && event.target.value.trim() !== ''
+        && (key === 'vccPos' ? value > other : value < other);
+      if (!valid) {
+        event.target.value = component[key] ?? '';
+        showToast(key === 'vccPos' ? '+Vcc must be a number greater than −Vcc.' : '−Vcc must be a number less than +Vcc.');
+        return;
+      }
+      pushHistory();
+      component[key] = value;
+      render();
+      invalidateSimulation();
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') event.target.blur();
+    });
+  }
+  bindRailInput('component-vcc-pos', 'vccPos');
+  bindRailInput('component-vcc-neg', 'vccNeg');
+
   document.addEventListener('keydown', (event) => {
     const target = event.target;
     const isControl = target instanceof Element && target.closest('button, input, textarea, select, [contenteditable="true"]');
@@ -1640,6 +1708,7 @@
     if (event.key.toLowerCase() === 'l') addFromButton('lamp');
     if (event.key.toLowerCase() === 's') addFromButton('switch');
     if (event.key.toLowerCase() === 'g') addFromButton('ground');
+    if (event.key.toLowerCase() === 'o') addFromButton('opamp');
     if (event.key === '1') addFromButton('vcvs');
     if (event.key === '2') addFromButton('ccvs');
     if (event.key === '3') addFromButton('vccs');
@@ -1983,7 +2052,7 @@
         byId('node-results').children[index]?.setAttribute('title', node.members.join(', '));
       });
       renderAnalysisRows('branch-results', result.branchRows,
-        (branch) => `${branch.label} · ${definitions[branch.type].name}`,
+        (branch) => `${branch.label} · ${definitions[branch.type].name}${branch.saturated ? (branch.saturated === 'hi' ? ' · saturated at +Vcc' : ' · saturated at −Vcc') : ''}`,
         (branch) => formatSignedCurrent(branch.current));
       renderVoltageLineGraph(result.nodeRows);
       renderCurrentGraph(result.branchRows);
@@ -1991,7 +2060,10 @@
       byId('sim-indicator').className = 'sim-indicator running';
       byId('sim-message').className = 'sim-message success';
       const hasIndeterminateCurrent = result.branchRows.some((branch) => branch.current === null);
-      byId('sim-message').textContent = hasIndeterminateCurrent
+      const saturatedAmps = result.branchRows.filter((branch) => branch.saturated);
+      byId('sim-message').textContent = saturatedAmps.length
+        ? `Solved. ${saturatedAmps.map((b) => `${b.label} is saturated at ${b.saturated === 'hi' ? '+Vcc' : '\u2212Vcc'} (${formatNumber(b.voltage)} V)`).join('; ')}. Its output is clipped, so the gain no longer applies.`
+        : hasIndeterminateCurrent
         ? 'Solved. Some ideal-branch currents are not uniquely determined; see the branch list.'
         : `Solved successfully. ${result.current > 0 ? 'Current is flowing through one or more branches.' : 'No current is flowing.'}`;
       renderSimulation(result);
@@ -2211,8 +2283,14 @@
       const symbol = group.querySelector('.component-symbol');
       if (!symbol) continue;
 
-      const start = branch.current > 0 ? -definitions[component.type].terminals : definitions[component.type].terminals;
-      const end = -start;
+      const reach = definitions[component.type].terminals;
+      let start = branch.current > 0 ? -reach : reach;
+      let end = -start;
+      if (component.type === 'opamp') {
+        // Inputs draw no current; show flow only on the output lead (positive = sourcing out of the pin).
+        start = branch.current > 0 ? 24 : reach;
+        end = branch.current > 0 ? reach : 24;
+      }
       const dot = makeSvg('circle', { cx: start, cy: 0, r: 3, class: 'current-flow-dot' });
       if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         dot.append(makeSvg('animate', {
@@ -2298,22 +2376,20 @@
     switchInspectorTab(byId('results-tab').classList.contains('active') ? 'results' : 'properties');
   });
 
-  // Initial example loop
-  const battery = addComponent('battery', 264, 336, 270, { label: 'V1', value: 9 }, false);
-  const circuitSwitch = addComponent('switch', 504, 168, 0, { label: 'S1', closed: true }, false);
-  const resistor = addComponent('resistor', 744, 336, 90, { label: 'R1', value: 220 }, false);
-  const lamp = addComponent('lamp', 504, 504, 180, { label: 'L1', value: 100 }, false);
+  // Initial example loop: 12 V source with two 1 kΩ resistors in series
+  const battery = addComponent('battery', 264, 336, 270, { label: 'V1', value: 12 }, false);
+  const resistor1 = addComponent('resistor', 504, 168, 0, { label: 'R1', value: 1000 }, false);
+  const resistor2 = addComponent('resistor', 744, 336, 90, { label: 'R2', value: 1000 }, false);
   const corners = [[264, 168], [744, 168], [744, 504], [264, 504]].map(([x, y]) => terminalId(addJunction(x, y), 'a'));
   addComponent('ground', 264, 504, 0, { label: 'GND' }, false);
   const link = (from, to) => ({ id: `w${state.nextId++}`, from, to });
   state.wires = [
     link(terminalId(battery, 'b'), corners[0]),
-    link(corners[0], terminalId(circuitSwitch, 'a')),
-    link(terminalId(circuitSwitch, 'b'), corners[1]),
-    link(corners[1], terminalId(resistor, 'a')),
-    link(terminalId(resistor, 'b'), corners[2]),
-    link(corners[2], terminalId(lamp, 'a')),
-    link(terminalId(lamp, 'b'), corners[3]),
+    link(corners[0], terminalId(resistor1, 'a')),
+    link(terminalId(resistor1, 'b'), corners[1]),
+    link(corners[1], terminalId(resistor2, 'a')),
+    link(terminalId(resistor2, 'b'), corners[2]),
+    link(corners[2], corners[3]),
     link(corners[3], terminalId(battery, 'a'))
   ];
 

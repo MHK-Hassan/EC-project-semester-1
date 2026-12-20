@@ -4,6 +4,15 @@
 (() => {
   'use strict';
 
+  // Open-loop gain at or above this value is treated as an ideal op-amp (exact nullor model).
+  const IDEAL_OPAMP_GAIN = 1e9;
+  const isIdealOpamp = (component) => !(component.value < IDEAL_OPAMP_GAIN);
+  // Supply rails: a missing value means "no limit" (old circuits, tests); the editor stores +15 / -15 by default.
+  const railHigh = (component) => (Number.isFinite(component.vccPos) ? component.vccPos : Infinity);
+  const railLow = (component) => (Number.isFinite(component.vccNeg) ? component.vccNeg : -Infinity);
+  const OPAMP_PIN_NAMES = { a: 'in\u2212', b: 'out', c: 'in+' };
+  const terminalName = (component, side) => (component.type === 'opamp' ? OPAMP_PIN_NAMES[side] : side);
+
   function findRoot(parent, item) {
     if (parent.get(item) !== item) parent.set(item, findRoot(parent, parent.get(item)));
     return parent.get(item);
@@ -154,11 +163,15 @@
 
     const nodes = [...new Set([...parent.keys()].map((item) => findRoot(parent, item)))];
     const islands = new Map(nodes.map((node) => [node, node]));
+    const groundNode = grounds.length ? findRoot(parent, terminalId(grounds[0], 'a')) : null;
     for (const comp of realComponents().filter((c) => c.type !== 'ground')) {
       union(islands, findRoot(parent, terminalId(comp, 'a')), findRoot(parent, terminalId(comp, 'b')));
+      if (comp.type === 'opamp') {
+        // The output is driven relative to ground, and both inputs belong to the same island.
+        union(islands, findRoot(parent, terminalId(comp, 'a')), findRoot(parent, terminalId(comp, 'c')));
+        if (groundNode) union(islands, findRoot(parent, terminalId(comp, 'b')), groundNode);
+      }
     }
-
-    const groundNode = grounds.length ? findRoot(parent, terminalId(grounds[0], 'a')) : null;
     const islandRoots = new Map();
     for (const node of nodes) {
       const island = findRoot(islands, node);
@@ -178,7 +191,7 @@
       const comp = componentById(componentId);
       const node = findRoot(parent, terminal);
       if (comp && comp.type !== 'junction') {
-        nodeMembers.get(node).push(`${comp.label}.${side}`);
+        nodeMembers.get(node).push(`${comp.label}.${terminalName(comp, side)}`);
       }
       nodeTerminals.get(node).push(terminal);
     }
@@ -249,9 +262,10 @@
     const loads = state.components.filter((component) => component.type === 'resistor' || component.type === 'lamp');
     const grounds = state.components.filter((component) => component.type === 'ground');
     const switches = state.components.filter((component) => component.type === 'switch');
+    const opamps = state.components.filter((component) => component.type === 'opamp');
 
     const net = buildNodeNetwork({ state, componentById, terminalId, terminalSides, realComponents, getTerminalPosition });
-    const { parent, referenceNodes, nodeIndex, nodeMembers, nodeList, linkPairs } = net;
+    const { parent, referenceNodes, nodeIndex, nodeMembers, nodeList, linkPairs, groundNode } = net;
 
     if (!grounds.length) {
       throw new Error('Circuit error: Missing Ground (0 V reference). Add a Ground component and wire it to your circuit.');
@@ -306,6 +320,24 @@
       if (ctrl.id === dep.id) {
         throw new Error(`Circuit error: Dependent source ${dep.label} cannot control itself.`);
       }
+      if (ctrl.type === 'opamp') {
+        throw new Error(`Circuit error: Dependent source ${dep.label} cannot sense an op-amp. Choose a resistor, source or other two-terminal part.`);
+      }
+    }
+
+    for (const amp of opamps) {
+      if (!Number.isFinite(amp.value) || amp.value <= 0) {
+        throw new Error(`Circuit error: ${amp.label} must have a positive open-loop gain.`);
+      }
+      if (railHigh(amp) <= railLow(amp)) {
+        throw new Error(`Circuit error: ${amp.label} needs +Vcc greater than \u2212Vcc (now +Vcc = ${amp.vccPos} V, \u2212Vcc = ${amp.vccNeg} V).`);
+      }
+      for (const side of ['a', 'c', 'b']) {
+        const node = findRoot(parent, terminalId(amp, side));
+        if ((nodeMembers.get(node)?.length || 0) < 2) {
+          throw new Error(`Circuit error: Op-amp ${amp.label} ${terminalName(amp, side)} terminal is not connected to anything.`);
+        }
+      }
     }
 
     const allSources = [...batteries, ...isources, ...dependentSources];
@@ -331,7 +363,8 @@
         .filter((component) => component.closed)
         .map((component) => ({ component, kind: 'switch', voltage: 0 })),
       ...vcvsList.map((component) => ({ component, kind: 'vcvs', voltage: 0 })),
-      ...ccvsList.map((component) => ({ component, kind: 'ccvs', voltage: 0 }))
+      ...ccvsList.map((component) => ({ component, kind: 'ccvs', voltage: 0 })),
+      ...opamps.map((component) => ({ component, kind: 'opamp', voltage: 0 }))
     ];
 
     const extraSenseBranches = [];
@@ -347,6 +380,8 @@
     const branchIndex = new Map(voltageBranches.map(({ component }, index) => [component.id, nodeIndex.size + index]));
     const senseStart = nodeIndex.size + voltageBranches.length;
     const size = senseStart + extraSenseBranches.length;
+    // Builds the MNA system. satMap says which op-amps are pinned to a supply rail ('hi' / 'lo').
+    const assemble = (satMap) => {
     const matrix = Array.from({ length: size }, () => Array(size).fill(0));
     const vector = Array(size).fill(0);
 
@@ -446,6 +481,36 @@
 
     for (const item of voltageBranches) {
       const { component, kind, voltage } = item;
+
+      if (kind === 'opamp') {
+        // Output stage = voltage source between ground (reference) and the output pin.
+        // Branch variable = current delivered by the output pin into the circuit.
+        const index = branchIndex.get(component.id);
+        const outIdx = nodeIndex.get(findRoot(parent, terminalId(component, 'b')));
+        const minusIdx = nodeIndex.get(findRoot(parent, terminalId(component, 'a')));
+        const plusIdx = nodeIndex.get(findRoot(parent, terminalId(component, 'c')));
+        if (outIdx !== undefined) matrix[outIdx][index] -= 1;
+        const pinned = satMap.get(component.id);
+        if (pinned) {
+          // Saturated: output stage is a fixed voltage source at the supply rail.
+          if (outIdx !== undefined) matrix[index][outIdx] += 1;
+          vector[index] = pinned === 'hi' ? railHigh(component) : railLow(component);
+          continue;
+        }
+        if (isIdealOpamp(component)) {
+          // Ideal: V(in+) - V(in-) = 0 (virtual short), output current is whatever KCL demands.
+          if (plusIdx !== undefined) matrix[index][plusIdx] += 1;
+          if (minusIdx !== undefined) matrix[index][minusIdx] -= 1;
+        } else {
+          // Finite gain: V(out) = A * (V(in+) - V(in-))
+          if (outIdx !== undefined) matrix[index][outIdx] += 1;
+          if (plusIdx !== undefined) matrix[index][plusIdx] -= component.value;
+          if (minusIdx !== undefined) matrix[index][minusIdx] += component.value;
+        }
+        vector[index] = 0;
+        continue;
+      }
+
       const nodeA = findRoot(parent, terminalId(component, 'a'));
       const nodeB = findRoot(parent, terminalId(component, 'b'));
       const index = branchIndex.get(component.id);
@@ -475,7 +540,52 @@
       }
     }
 
-    const solved = size ? solveLinearSystem(matrix, vector) : { solution: [], undetermined: [] };
+    return { matrix, vector };
+    };
+
+    const satMap = new Map();
+    const voltageIn = (node, sol, und) => {
+      if (referenceNodes.has(node)) return 0;
+      const index = nodeIndex.get(node);
+      return und[index] ? null : sol[index];
+    };
+    let solved;
+    try {
+      for (let iteration = 0; ; iteration++) {
+        if (iteration > 3 * opamps.length + 5) {
+          throw new Error('Circuit error: Op-amp supply-rail limits did not settle (the circuit may be latching). Check feedback and +Vcc / \u2212Vcc.');
+        }
+        const system = assemble(satMap);
+        solved = size ? solveLinearSystem(system.matrix, system.vector) : { solution: [], undetermined: [] };
+        let changed = false;
+        for (const amp of opamps) {
+          const vOut = voltageIn(findRoot(parent, terminalId(amp, 'b')), solved.solution, solved.undetermined);
+          const vPlus = voltageIn(findRoot(parent, terminalId(amp, 'c')), solved.solution, solved.undetermined);
+          const vMinus = voltageIn(findRoot(parent, terminalId(amp, 'a')), solved.solution, solved.undetermined);
+          if (vOut === null || vPlus === null || vMinus === null) continue;
+          const hi = railHigh(amp);
+          const lo = railLow(amp);
+          const pinned = satMap.get(amp.id);
+          const diff = vPlus - vMinus;
+          if (!pinned) {
+            if (vOut > hi + 1e-9 * Math.max(1, Math.abs(hi))) { satMap.set(amp.id, 'hi'); changed = true; }
+            else if (vOut < lo - 1e-9 * Math.max(1, Math.abs(lo))) { satMap.set(amp.id, 'lo'); changed = true; }
+          } else {
+            // Leave saturation once the input difference would drive the output back inside the rails.
+            const wanted = isIdealOpamp(amp) ? (pinned === 'hi' ? diff : -diff) : (pinned === 'hi' ? hi - amp.value * diff : amp.value * diff - lo);
+            const release = isIdealOpamp(amp) ? wanted <= 0 : wanted > 0;
+            if (release) { satMap.delete(amp.id); changed = true; }
+          }
+        }
+        if (!changed) break;
+      }
+    } catch (error) {
+      if (/did not settle/.test(error.message)) throw error;
+      if (opamps.some(isIdealOpamp)) {
+        throw new Error(`${error.message} (An ideal op-amp needs negative feedback: connect its output back to the \u2212 input through a resistor network.)`);
+      }
+      throw error;
+    }
     const { solution, undetermined } = solved;
 
     const voltageAt = (node) => {
@@ -497,11 +607,13 @@
     const rawBranches = nonGroundComps;
 
     for (const component of rawBranches) {
-      const nodeA = findRoot(parent, terminalId(component, 'a'));
+      const isAmp = component.type === 'opamp';
+      // Op-amp row: a = ground reference, b = output pin; voltage = Vout (out - GND), current = output current into the circuit.
+      const nodeA = isAmp ? groundNode : findRoot(parent, terminalId(component, 'a'));
       const nodeB = findRoot(parent, terminalId(component, 'b'));
       const voltageA = voltageAt(nodeA);
       const voltageB = voltageAt(nodeB);
-      const voltage = (voltageA === null || voltageB === null) ? null : voltageA - voltageB;
+      const voltage = (voltageA === null || voltageB === null) ? null : (isAmp ? voltageB - voltageA : voltageA - voltageB);
       let current = 0;
 
       if (branchIndex.has(component.id)) {
@@ -514,7 +626,7 @@
       } else if (component.type === 'switch' && !component.closed) {
         current = 0;
       }
-      branchMap.set(component.id, { id: component.id, label: component.label, type: component.type, current, voltage, power: null, nodeA, nodeB });
+      branchMap.set(component.id, { id: component.id, label: component.label, type: component.type, current, voltage, power: null, nodeA, nodeB, saturated: isAmp ? (satMap.get(component.id) || null) : null });
     }
 
     for (let pass = 0; pass < 6; pass++) {
@@ -563,9 +675,8 @@
     const activeNodes = new Set();
     for (const branch of branchRows) {
       if (branch.current === null || Math.abs(branch.current) < 1e-12) continue;
-      const component = componentById(branch.id);
-      activeNodes.add(findRoot(parent, terminalId(component, 'a')));
-      activeNodes.add(findRoot(parent, terminalId(component, 'b')));
+      activeNodes.add(branch.nodeA);
+      activeNodes.add(branch.nodeB);
     }
 
     const activeWireIds = state.wires
@@ -585,6 +696,11 @@
     const injection = new Map();
     const add = (id, amount) => injection.set(id, (injection.get(id) || 0) + amount);
     for (const branch of branchRows) {
+      if (branch.type === 'opamp') {
+        // Only the output pin exchanges current with the wiring; its return path is the ground reference.
+        add(`${branch.id}:b`, branch.current);
+        continue;
+      }
       add(`${branch.id}:a`, -branch.current);
       add(`${branch.id}:b`, branch.current);
     }
@@ -627,6 +743,16 @@
           treeEdge.set(other, { edge, parent: id });
           stack.push(other);
         }
+      }
+      // Currents that return through the implicit ground reference (op-amp output stage)
+      // are balanced onto a ground symbol in the same wired network.
+      const netInjection = order.reduce((sum, id) => sum + (injection.get(id) || 0), 0);
+      if (Math.abs(netInjection) > 1e-12) {
+        const groundTerminal = order.find((id) => {
+          const [componentId, side] = id.split(':');
+          return side === 'a' && state.components.find((c) => c.id === componentId)?.type === 'ground';
+        });
+        if (groundTerminal) injection.set(groundTerminal, (injection.get(groundTerminal) || 0) - netInjection);
       }
       const subtotal = new Map(order.map((id) => [id, injection.get(id) || 0]));
       for (const id of order.reverse()) {

@@ -1,33 +1,66 @@
 # EC-project-semester-1
 
-## Node Lab
+## Current Circuit Studio
 
-A dependency-free DC circuit editor and nodal-analysis solver. Open `index.html`
-in a browser to use the app.
+A dependency-free DC circuit editor and simulator. Open `index.html` in a
+browser to use it. The solver uses Modified Nodal Analysis (MNA).
 
-- Choose a component or wire tool, then click any two grid nodes to connect its
-  terminals. For a source, the first node is positive. Dragging a tool onto the
-  canvas selects the first node; click any other grid node to finish. The editor
-  switches back to Select after placing a branch. Wires split automatically at
-  component terminals, wire endpoints, and grounds along their length so those
-  points form electrical junctions.
-- Choose Ground and click a node to add or remove a ground reference.
-- Edit resistor values in ohms and source values in volts in the parts list.
-- Select a component, wire, or ground and press **R** or use the rotate button
-  to rotate it by 45°. Rotating a branch snaps its terminals to nearby grid
-  nodes; rotating ground changes its symbol orientation.
-- Adjust each branch's **Wire thickness** or component **Lead thickness** in
-  the placed-components list. The visual adjustment does not affect circuit
-  calculations.
-- Click **Run analysis** to see node voltages and branch currents. Animated
-  arrows show conventional current direction. Currents through ideal branches
-  are reported when uniquely determined and marked indeterminate otherwise.
-- Click **Print** to print the circuit canvas, component values, and analysis
-  results together.
-- Node numbers appear on the canvas after a successful analysis; the ground
-  reference is labeled **GND**.
-- **Reset example** restores a 9 V source and two series resistors.
+### Using it
 
-The app is split into three files: `index.html` defines the interface,
-`style.css` provides the layout and circuit-symbol styling, and `script.js`
-handles editing and modified nodal analysis.
+- Tap a part in the **Components** panel (or press its shortcut key) to add it,
+  then drag it into place. Use the **Connect wire** tool (`W`) to tap two
+  terminals or grid points. A terminal that sits on a wire is connected to it.
+- Add a **Ground** and click **Run** to get node voltages, branch currents,
+  power, animated current arrows and a PDF report (**Save PDF**).
+- Select a part to edit its label and value. `R` rotates it by 45°, `Delete`
+  removes it, `Ctrl+Z` / `Ctrl+Y` undo and redo.
+- The starting example is a **12 V** source with two **1 kΩ** resistors in
+  series (6 mA, 6 V at the midpoint). **New circuit** clears the workspace.
+
+### Parts
+
+DC voltage source, resistor, lamp, switch, ground, DC current source, the four
+dependent sources (VCVS, CCVS, VCCS, CCCS) and the **op-amp**.
+
+### Op-amp
+
+- Pins: top-left is the inverting input (−), bottom-left is the
+  non-inverting input (+), and the right side is the output. Add it with the
+  **Op-amp** button or the `O` key.
+- The value is the **open-loop gain A**. A gain of **1e9 or more** is treated
+  as an ideal op-amp (exact "virtual short" model, default). Any smaller value
+  uses the finite-gain model `Vout = A·(V+ − V−)`, for example `100000`.
+- The output is referenced to ground. Select the op-amp and set **+Vcc** and
+  **−Vcc** in Properties (default +15 V / −15 V; −Vcc = 0 models a single
+  supply). If the linear answer would go past a rail, the output is clamped to
+  that rail, the results list shows "saturated at +Vcc / −Vcc", and the input
+  difference is no longer forced to zero. +Vcc must be greater than −Vcc.
+  An ideal op-amp needs negative feedback, otherwise the solver reports an
+  error.
+- In the results, the op-amp row shows `Vout` as its voltage and the current it
+  delivers from its output pin.
+
+### Tests
+
+`solver-tests.js` builds circuits without a browser and compares the solver
+with hand calculations (series example, two-source node, inverting,
+non-inverting, follower and summing amplifiers, ideal and finite gain):
+
+```
+node solver-tests.js
+node acceptance-tests.js
+```
+
+`acceptance-tests.js` covers the checklist circuits (series-parallel, two
+sources, bridge, error messages, edit/delete) plus op-amp circuits with
+feedback loops (cascade, difference amp, instrumentation amp, a loop through
+two op-amps) and the supply-rail clipping.
+
+### Files
+
+- `index.html`: interface
+- `styles.css`: layout and symbol styling
+- `solver.js`: node identification and MNA solver
+- `app.js`: editor, drawing, simulation display
+- `pdf-report.js`: PDF report generator
+- `solver-tests.js`, `acceptance-tests.js`: solver checks (run with Node)

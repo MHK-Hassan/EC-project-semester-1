@@ -306,6 +306,37 @@
           continue;
         }
 
+        if (comp.type === 'opamp') {
+          // Pins: a = inverting input (-), c = non-inverting input (+), b = output.
+          const mC = mapPt(getTerminalPosition(terminalId(comp, 'c')));
+          const inMid = { x: (mA.x + mC.x) / 2, y: (mA.y + mC.y) / 2 };
+          const axisLen = Math.max(1, Math.hypot(mB.x - inMid.x, mB.y - inMid.y));
+          const ax = (mB.x - inMid.x) / axisLen;
+          const ay = (mB.y - inMid.y) / axisLen;
+          const nx = -ay;
+          const ny = ax;
+          const half = Math.hypot(mC.x - mA.x, mC.y - mA.y) / 2;
+          const baseSet = axisLen * 0.38;
+          const tipSet = axisLen * 0.25;
+          const baseC = { x: inMid.x + ax * baseSet, y: inMid.y + ay * baseSet };
+          const tip = { x: mB.x - ax * tipSet, y: mB.y - ay * tipSet };
+          const sgn = ((mA.x - inMid.x) * nx + (mA.y - inMid.y) * ny) >= 0 ? 1 : -1;
+          const pMinus = { x: baseC.x + nx * sgn * half * 1.6, y: baseC.y + ny * sgn * half * 1.6 };
+          const pPlus = { x: baseC.x - nx * sgn * half * 1.6, y: baseC.y - ny * sgn * half * 1.6 };
+          addLine(mA.x, mA.y, baseC.x + nx * sgn * half, baseC.y + ny * sgn * half, '#d9e3e8', 1.2);
+          addLine(mC.x, mC.y, baseC.x - nx * sgn * half, baseC.y - ny * sgn * half, '#d9e3e8', 1.2);
+          addLine(tip.x, tip.y, mB.x, mB.y, '#d9e3e8', 1.2);
+          addPolygon([pMinus, pPlus, tip], '#10161d', false);
+          addPolygon([pMinus, pPlus, tip], '#d9e3e8', true, 1.2);
+          addText(baseC.x + nx * sgn * half * 0.55 + ax * 2.5 - 2, baseC.y + ny * sgn * half * 0.55 - 2.5, '-', 7, '#9aa6b2', true);
+          addText(baseC.x - nx * sgn * half * 0.55 + ax * 2.5 - 2, baseC.y - ny * sgn * half * 0.55 - 2.5, '+', 7, '#65e2bd', true);
+          addCircle(mA.x, mA.y, 2.3, '#65e2bd', false);
+          addCircle(mB.x, mB.y, 2.3, '#65e2bd', false);
+          addCircle(mC.x, mC.y, 2.3, '#65e2bd', false);
+          addText(center.x + nx * 22 - 4, center.y + ny * 22 - 3, comp.label, 7.2, '#e7edf2', true);
+          continue;
+        }
+
         const dx = mB.x - mA.x;
         const dy = mB.y - mA.y;
         const dist = Math.max(1, Math.hypot(dx, dy));
@@ -404,6 +435,9 @@
       let spec = '0 V Reference';
       if (component.type === 'switch') {
         spec = component.closed ? 'Closed (0 ohm)' : 'Open (Infinite ohm)';
+      } else if (component.type === 'opamp') {
+        spec = (component.value >= 1e9 ? 'Ideal (A >= 1e9)' : `A = ${formatNumber(component.value)} V/V`)
+          + (Number.isFinite(component.vccPos) && Number.isFinite(component.vccNeg) ? `, rails ${formatNumber(component.vccNeg)} / +${formatNumber(component.vccPos)} V` : '');
       } else if (component.value !== null) {
         spec = `${formatNumber(component.value)} ${def.unit}`;
         if (def.dependent) {

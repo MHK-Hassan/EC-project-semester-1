@@ -82,6 +82,14 @@
             </button>
           </div>
 
+          <div class="component-group-label">Active Devices</div>
+          <div class="component-list">
+            <button class="component-option" data-add="opamp" type="button" title="Op-amp: inverting (−) input, non-inverting (+) input, output">
+              <span class="component-icon" aria-hidden="true"><svg viewBox="0 0 28 24" width="24" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M5 2v20l18-10z"></path><path d="M8 8h4M8 16h4M10 14v4" stroke-width="1.3"></path></svg></span>
+              <span><strong>Op-amp</strong><small>Gain · ideal (A ≥ 1e9)</small></span><kbd>O</kbd>
+            </button>
+          </div>
+
           <div class="panel-divider"></div>
           <div class="tools-heading"><span class="eyebrow">TOOLS</span></div>
           <div class="tool-row">
@@ -179,6 +187,12 @@
                   <label class="field-label" for="component-value" id="value-label">Resistance</label>
                   <div class="number-input-wrap"><input id="component-value" class="text-input" type="number" step="any"><span id="value-unit">Ω</span></div>
                 </div>
+                <div id="rails-field" class="hidden">
+                  <label class="field-label" for="component-vcc-pos">Positive supply +Vcc</label>
+                  <div class="number-input-wrap"><input id="component-vcc-pos" class="text-input" type="number" step="any"><span>V</span></div>
+                  <label class="field-label" for="component-vcc-neg">Negative supply −Vcc</label>
+                  <div class="number-input-wrap"><input id="component-vcc-neg" class="text-input" type="number" step="any"><span>V</span></div>
+                </div>
                 <div id="control-field" class="hidden">
                   <label class="field-label" for="component-control" id="control-label">Controlling Element</label>
                   <select id="component-control" class="select-input"></select>
@@ -272,6 +286,7 @@
       <div class="shortcut-row"><span>Undo / Redo</span><kbd>Ctrl+Z / Ctrl+Y</kbd></div>
       <div class="shortcut-row"><span>Select &amp; move</span><kbd>V</kbd></div>
       <div class="shortcut-row"><span>Wire tool</span><kbd>W</kbd></div>
+      <div class="shortcut-row"><span>Add op-amp</span><kbd>O</kbd></div>
       <div class="shortcut-row"><span>Rotate selected (45°)</span><kbd>R</kbd></div>
       <div class="shortcut-row"><span>Delete selected</span><kbd>Del</kbd></div>
       <div class="shortcut-row"><span>Cancel current action</span><kbd>Esc</kbd></div>
